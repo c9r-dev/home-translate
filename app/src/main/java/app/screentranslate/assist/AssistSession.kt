@@ -18,10 +18,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.service.voice.VoiceInteractionSession
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.PopupMenu
+import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import app.screentranslate.core.Prefs
@@ -54,6 +55,7 @@ class AssistSession(context: Context) : VoiceInteractionSession(context) {
     private lateinit var view: TranslationView
     private lateinit var status: TextView
     private lateinit var langButton: Button
+    private lateinit var root: FrameLayout
 
     private var shot: Bitmap? = null
     private var structureText: List<SourceText> = emptyList()
@@ -78,7 +80,7 @@ class AssistSession(context: Context) : VoiceInteractionSession(context) {
     }
 
     override fun onCreateContentView(): View {
-        val root = FrameLayout(context)
+        root = FrameLayout(context)
         view = TranslationView(context).apply {
             // Tap the picture to flip between original and translation.
             setOnClickListener { showOriginal = !showOriginal }
@@ -100,7 +102,7 @@ class AssistSession(context: Context) : VoiceInteractionSession(context) {
             setPadding(dp(6), dp(6), dp(6), dp(6))
             background = pill(0xF0202124.toInt())
         }
-        langButton = barButton(langLabel()) { pickLanguage(it) }
+        langButton = barButton(langLabel()) { pickLanguage() }
         bar.addView(langButton)
         bar.addView(barButton("Original") {}.apply {
             setOnTouchListener { v, e ->
@@ -279,30 +281,63 @@ class AssistSession(context: Context) : VoiceInteractionSession(context) {
 
     private fun langLabel() = (prefs.sourceLang?.let { languageName(it) } ?: "Auto") + " → " + languageName(prefs.targetLang)
 
-    /** "Translate from" (auto-detect or a fixed language) and "Translate to", as two submenus. */
-    private fun pickLanguage(anchor: View) {
+    /**
+     * "Translate from" / "Translate to" chooser, drawn inside this window rather than as a popup:
+     * popups size themselves from the anchor's window, and this window extends past the screen
+     * (FLAG_LAYOUT_NO_LIMITS), so a popup menu opened downwards off the bottom of the screen.
+     */
+    private fun pickLanguage() {
         val langs = allLanguages()
-        val from = 1
-        val to = 2
-        PopupMenu(context, anchor).apply {
-            menu.addSubMenu("Translate from").apply {
-                add(from, -1, 0, "Detect automatically")
-                langs.forEachIndexed { i, code -> add(from, i, i + 1, languageName(code)) }
+        val sources = listOf<String?>(null) + langs
+        var choosingTarget = false
+
+        val list = ListView(context).apply { divider = null }
+        val fromTab = barButton("") {}
+        val toTab = barButton("") {}
+        fun refresh() {
+            fromTab.text = "From: " + (prefs.sourceLang?.let(::languageName) ?: "Auto")
+            toTab.text = "To: " + languageName(prefs.targetLang)
+            fromTab.alpha = if (choosingTarget) 0.5f else 1f
+            toTab.alpha = if (choosingTarget) 1f else 0.5f
+            val names = if (choosingTarget) langs.map(::languageName)
+            else sources.map { it?.let(::languageName) ?: "Detect automatically" }
+            list.adapter = object : ArrayAdapter<String>(context, android.R.layout.simple_list_item_1, names) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    (super.getView(position, convertView, parent) as TextView).apply { setTextColor(Color.WHITE) }
             }
-            menu.addSubMenu("Translate to").apply {
-                langs.forEachIndexed { i, code -> add(to, i, i, languageName(code)) }
-            }
-            setOnMenuItemClickListener {
-                when (it.groupId) {
-                    from -> prefs.sourceLang = if (it.itemId < 0) null else langs[it.itemId]
-                    to -> prefs.targetLang = langs[it.itemId]
-                    else -> return@setOnMenuItemClickListener false
-                }
-                langButton.text = langLabel()
-                run()
-                true
-            }
-        }.show()
+            list.setSelection(if (choosingTarget) langs.indexOf(prefs.targetLang) else sources.indexOf(prefs.sourceLang))
+        }
+        fromTab.setOnClickListener { choosingTarget = false; refresh() }
+        toTab.setOnClickListener { choosingTarget = true; refresh() }
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply { setColor(0xF8202124.toInt()); cornerRadius = dp(16).toFloat() }
+            isClickable = true // keep taps on the card from closing it
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(fromTab, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(toTab, LinearLayout.LayoutParams(0, -2, 1f))
+            })
+            addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        val scrim = FrameLayout(context).apply {
+            setBackgroundColor(0x80000000.toInt())
+            addView(card, FrameLayout.LayoutParams(-1, -1).apply {
+                setMargins(dp(24), dp(56), dp(24), dp(56))
+            })
+        }
+        fun close() = root.removeView(scrim)
+        scrim.setOnClickListener { close() }
+        list.setOnItemClickListener { _, _, pos, _ ->
+            if (choosingTarget) prefs.targetLang = langs[pos] else prefs.sourceLang = sources[pos]
+            close()
+            langButton.text = langLabel()
+            run()
+        }
+        refresh()
+        root.addView(scrim, ViewGroup.LayoutParams(-1, -1))
     }
 
     private fun copyAll() {
