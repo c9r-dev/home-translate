@@ -123,10 +123,13 @@ object TranslateEngine {
     ): List<RenderBlock> = coroutineScope {
         if (items.isEmpty()) return@coroutineScope emptyList()
         val forced = Prefs(context).sourceLang
-        val dominant = if (forced != null) null else identify(items.joinToString("\n") { it.text })
+        val dominant = if (forced != null) null else items.joinToString("\n") { it.text }.let { scriptLanguage(it) ?: identify(it) }
         val sources = if (forced != null) items.map { forced } else items.map { item ->
             async {
-                val lang = if (item.text.length < 12) dominant else identify(item.text) ?: dominant
+                // The writing system settles the language whenever only one language uses it, however
+                // short the text. Otherwise short text is too little to go on, so use the screen's language.
+                val lang = scriptLanguage(item.text)
+                    ?: if (item.text.length < 12) dominant else identify(item.text) ?: dominant
                 // Drop region/script subtags (e.g. zh-Hant -> zh); romanised text like zh-Latn can't be translated.
                 lang?.takeUnless { it.endsWith("-Latn") }?.let { TranslateLanguage.fromLanguageTag(it.substringBefore('-')) }
             }
@@ -148,6 +151,35 @@ object TranslateEngine {
                 RenderBlock(RectF(item.rect), item.text, out, item.lines, bg, contrastOn(bg))
             }
         }.awaitAll().filterNotNull()
+    }
+
+    /**
+     * The language of [text] when its main writing system belongs to one language: Chinese characters
+     * with no kana are Chinese (ML Kit often calls short Chinese "Japanese"), kana means Japanese,
+     * Hangul Korean, Thai script Thai, and so on. Null for scripts many languages share (Latin, Cyrillic, Arabic, …).
+     */
+    private fun scriptLanguage(text: String): String? {
+        val counts = HashMap<Character.UnicodeScript, Int>()
+        text.codePoints().forEach { cp ->
+            if (Character.isLetter(cp)) Character.UnicodeScript.of(cp).let { counts[it] = (counts[it] ?: 0) + 1 }
+        }
+        val kana = (counts[Character.UnicodeScript.HIRAGANA] ?: 0) + (counts[Character.UnicodeScript.KATAKANA] ?: 0)
+        val cjk = kana + (counts[Character.UnicodeScript.HAN] ?: 0)
+        val (top, topCount) = counts.maxByOrNull { it.value }?.toPair() ?: return null
+        if (cjk >= topCount) return if (kana > 0) TranslateLanguage.JAPANESE else TranslateLanguage.CHINESE
+        return when (top) {
+            Character.UnicodeScript.HANGUL -> TranslateLanguage.KOREAN
+            Character.UnicodeScript.THAI -> TranslateLanguage.THAI
+            Character.UnicodeScript.GREEK -> TranslateLanguage.GREEK
+            Character.UnicodeScript.HEBREW -> TranslateLanguage.HEBREW
+            Character.UnicodeScript.GEORGIAN -> TranslateLanguage.GEORGIAN
+            Character.UnicodeScript.TAMIL -> TranslateLanguage.TAMIL
+            Character.UnicodeScript.TELUGU -> TranslateLanguage.TELUGU
+            Character.UnicodeScript.KANNADA -> TranslateLanguage.KANNADA
+            Character.UnicodeScript.GUJARATI -> TranslateLanguage.GUJARATI
+            Character.UnicodeScript.BENGALI -> TranslateLanguage.BENGALI
+            else -> null
+        }
     }
 
     private suspend fun identify(text: String): String? =
